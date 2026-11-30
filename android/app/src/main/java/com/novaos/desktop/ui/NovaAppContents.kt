@@ -31,10 +31,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -62,8 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.novaos.desktop.BuildConfig
 import com.novaos.desktop.model.NovaCalculator
+import com.novaos.desktop.system.ApkArchiveInspection
 import com.novaos.desktop.system.DeviceSnapshot
 import com.novaos.desktop.system.InstalledAppInfo
 import com.novaos.desktop.system.SystemDiagnostics
@@ -72,22 +74,39 @@ import com.novaos.desktop.system.WorkspaceStorage
 import java.util.Locale
 
 @Composable
-fun FilesAppContent(storage: WorkspaceStorage) {
-    var entries by remember { mutableStateOf(storage.listWorkspace()) }
+fun FilesAppContent(storage: WorkspaceStorage, onNotify: (String, String) -> Unit) {
+    val context = LocalContext.current
+    val palette = LocalNovaPalette.current
+    var currentPath by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
+    var entries by remember { mutableStateOf(storage.listWorkspace(currentPath)) }
     var newName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<String?>(null) }
+    var renameInput by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf("Stored in NOVA app-private Android storage (persists across restarts).") }
-    var previewTitle by remember { mutableStateOf<String?>(null) }
-    var previewBody by remember { mutableStateOf<String?>(null) }
+    var editingPath by remember { mutableStateOf<String?>(null) }
+    var editingBody by remember { mutableStateOf("") }
+    var apkInspection by remember { mutableStateOf<ApkArchiveInspection?>(null) }
+
+    fun refresh(path: String = currentPath) {
+        currentPath = path
+        entries = storage.listWorkspace(path)
+    }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            val imported = storage.importUriToWorkspace(uri)
+            val imported = storage.importUriToWorkspace(uri, currentPath)
             if (imported != null) {
-                entries = storage.listWorkspace()
-                statusMessage = if (imported.lowercase(Locale.US).endsWith(".apk")) {
-                    "Imported $imported as a stored file only (not installed)."
+                refresh()
+                val rel = if (currentPath.isBlank()) imported else "$currentPath/$imported"
+                if (imported.lowercase(Locale.US).endsWith(".apk")) {
+                    val f = storage.resolveWorkspaceFile(rel)
+                    apkInspection = if (f != null) SystemDiagnostics.inspectApkArchive(context, f) else null
+                    statusMessage = "Imported & inspected $imported (stored only — not installed in a VM)."
+                    onNotify("APK Inspector", "Inspected $imported (not installed).")
                 } else {
-                    "Imported $imported into NOVA workspace."
+                    statusMessage = "Imported $imported into NOVA workspace."
+                    onNotify("Files", statusMessage)
                 }
             } else {
                 statusMessage = "Could not import selected file."
@@ -95,88 +114,200 @@ fun FilesAppContent(storage: WorkspaceStorage) {
         }
     }
 
+    val filteredEntries = remember(entries, searchQuery) {
+        if (searchQuery.isBlank()) entries else entries.filter { it.name.contains(searchQuery, ignoreCase = true) }
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (currentPath.isNotEmpty()) {
+                OutlinedButton(onClick = {
+                    val parent = currentPath.substringBeforeLast("/", "")
+                    refresh(parent)
+                }) { Text("Up") }
+            }
+            Text(
+                text = if (currentPath.isEmpty()) "/NOVA" else "/NOVA/$currentPath",
+                color = palette.accent,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Filter...", fontSize = 12.sp) },
+                singleLine = true,
+                modifier = Modifier.width(150.dp),
+            )
+        }
+
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(
                 value = newName,
                 onValueChange = { newName = it },
-                placeholder = { Text("Folder or file.txt", fontSize = 13.sp) },
+                placeholder = { Text("New folder or file.txt", fontSize = 13.sp) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = {
-                if (newName.isNotBlank() && storage.createFolder(newName)) {
-                    entries = storage.listWorkspace()
+                val target = if (currentPath.isBlank()) newName else "$currentPath/$newName"
+                if (newName.isNotBlank() && storage.createFolder(target)) {
+                    refresh()
                     statusMessage = "Created folder '$newName'."
                     newName = ""
                 }
-            }) { Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder", tint = NovaColors.Accent) }
+            }) { Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder", tint = palette.accent) }
             IconButton(onClick = {
                 if (newName.isNotBlank()) {
                     val fileName = if (newName.contains(".")) newName else "$newName.txt"
-                    if (storage.writeWorkspaceText(fileName, "Created in NOVA OS\n")) {
-                        entries = storage.listWorkspace()
+                    val target = if (currentPath.isBlank()) fileName else "$currentPath/$fileName"
+                    if (storage.writeWorkspaceText(target, "Created in NOVA OS\n")) {
+                        refresh()
                         statusMessage = "Created '$fileName'."
                         newName = ""
                     }
                 }
-            }) { Icon(Icons.Rounded.Add, contentDescription = "New text file", tint = NovaColors.Accent) }
+            }) { Icon(Icons.Rounded.Add, contentDescription = "New text file", tint = palette.accent) }
             IconButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) {
-                Icon(Icons.Rounded.UploadFile, contentDescription = "Import file", tint = NovaColors.Accent)
+                Icon(Icons.Rounded.UploadFile, contentDescription = "Import file or APK", tint = palette.accent)
             }
         }
 
-        Text(statusMessage, color = NovaColors.TextMuted, fontSize = 12.sp)
+        Text(statusMessage, color = palette.textMuted, fontSize = 12.sp)
 
-        if (previewTitle != null) {
+        val rTarget = renameTarget
+        if (rTarget != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    label = { Text("Rename") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        if (storage.renameWorkspaceEntry(rTarget, renameInput)) {
+                            refresh()
+                            statusMessage = "Renamed to '$renameInput'."
+                        } else {
+                            statusMessage = "Rename failed (invalid or duplicate name)."
+                        }
+                        renameTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                ) { Text("Save") }
+                OutlinedButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            }
+        }
+
+        val insp = apkInspection
+        if (insp != null) {
             Column(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                    .background(NovaColors.BgDeep).border(1.dp, NovaColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .background(palette.bgDeep).border(1.dp, palette.warning.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                     .padding(10.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(previewTitle ?: "", fontWeight = FontWeight.SemiBold, color = NovaColors.Accent, modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = { previewTitle = null; previewBody = null }) { Text("Close", fontSize = 12.sp) }
+                    Text("APK Archive Inspection: ${insp.fileName}", fontWeight = FontWeight.Bold, color = palette.warning, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { apkInspection = null }) { Text("Close", fontSize = 11.sp) }
                 }
-                Text(previewBody ?: "", color = NovaColors.TextPrimary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Text("Package: ${insp.packageName ?: "Unreadable"} · Version: ${insp.versionName ?: "-"} · ${insp.fileSizeBytes} B", color = palette.textPrimary, fontSize = 12.sp)
+                Text("Requested permissions (${insp.requestedPermissions.size}): ${insp.requestedPermissions.take(5).joinToString().ifBlank { "None" }}", color = palette.textMuted, fontSize = 11.sp)
+                Text(insp.honestStatus, color = palette.textMuted, fontSize = 11.sp)
+            }
+        }
+
+        val ePath = editingPath
+        if (ePath != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    .background(palette.bgDeep).border(1.dp, palette.borderSubtle, RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(ePath, fontWeight = FontWeight.SemiBold, color = palette.accent, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Button(
+                        onClick = {
+                            storage.writeWorkspaceText(ePath, editingBody)
+                            refresh()
+                            statusMessage = "Saved '$ePath'."
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                    ) { Text("Save", fontSize = 12.sp) }
+                    IconButton(onClick = { storage.shareText(ePath, editingBody) }) {
+                        Icon(Icons.Rounded.Share, "Share file", tint = palette.accent)
+                    }
+                    OutlinedButton(onClick = { editingPath = null }) { Text("Close", fontSize = 12.sp) }
+                }
+                OutlinedTextField(
+                    value = editingBody,
+                    onValueChange = { editingBody = it },
+                    modifier = Modifier.fillMaxWidth().height(120.dp),
+                )
             }
         }
 
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(entries, key = { it.name }) { item ->
+            items(filteredEntries, key = { it.relativePath }) { item ->
                 Row(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(NovaColors.SurfaceCard)
+                        .background(palette.surfaceCard)
                         .clickable {
-                            if (!item.isDirectory) {
-                                previewTitle = item.name
-                                previewBody = storage.readWorkspaceText(item.name) ?: "${item.statusNote} (${item.sizeBytes} bytes)"
+                            if (item.isDirectory) {
+                                refresh(item.relativePath)
+                            } else if (item.name.lowercase(Locale.US).endsWith(".apk")) {
+                                val f = storage.resolveWorkspaceFile(item.relativePath)
+                                if (f != null) apkInspection = SystemDiagnostics.inspectApkArchive(context, f)
+                            } else {
+                                val txt = storage.readWorkspaceText(item.relativePath)
+                                if (txt != null) {
+                                    editingPath = item.relativePath
+                                    editingBody = txt
+                                } else {
+                                    statusMessage = "Binary file (${item.sizeBytes} bytes) — use Gallery for images."
+                                }
                             }
                         }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
-                        imageVector = if (item.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Description,
+                        imageVector = if (item.isDirectory) Icons.Rounded.FolderOpen else Icons.Rounded.Description,
                         contentDescription = null,
-                        tint = if (item.isDirectory) NovaColors.Accent else NovaColors.TextMuted,
+                        tint = if (item.isDirectory) palette.accent else palette.textMuted,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(item.name, color = NovaColors.TextPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.name, color = palette.textPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             text = if (item.isDirectory) "Folder" else "${item.sizeBytes} B · ${item.statusNote}",
-                            color = NovaColors.TextMuted,
+                            color = palette.textMuted,
                             fontSize = 11.sp,
                         )
                     }
                     IconButton(onClick = {
-                        if (storage.deleteWorkspaceEntry(item.name)) {
-                            entries = storage.listWorkspace()
+                        renameTarget = item.relativePath
+                        renameInput = item.name
+                    }) { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = "Rename", tint = palette.textMuted, modifier = Modifier.size(18.dp)) }
+                    IconButton(onClick = {
+                        if (storage.copyWorkspaceEntry(item.relativePath, currentPath)) {
+                            refresh()
+                            statusMessage = "Copied '${item.name}'."
+                        }
+                    }) { Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = palette.textMuted, modifier = Modifier.size(18.dp)) }
+                    IconButton(onClick = {
+                        if (storage.deleteWorkspaceEntry(item.relativePath)) {
+                            refresh()
                             statusMessage = "Deleted '${item.name}'."
                         }
-                    }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = NovaColors.Danger, modifier = Modifier.size(18.dp)) }
+                    }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = palette.danger, modifier = Modifier.size(18.dp)) }
                 }
             }
         }
@@ -184,7 +315,8 @@ fun FilesAppContent(storage: WorkspaceStorage) {
 }
 
 @Composable
-fun NotesAppContent(storage: WorkspaceStorage) {
+fun NotesAppContent(storage: WorkspaceStorage, onNotify: (String, String) -> Unit) {
+    val palette = LocalNovaPalette.current
     var notes by remember { mutableStateOf(storage.listNotes()) }
     var activeNote by remember { mutableStateOf(notes.firstOrNull() ?: "Quick-Note.md") }
     var content by remember { mutableStateOf(storage.readNote(activeNote)) }
@@ -207,12 +339,22 @@ fun NotesAppContent(storage: WorkspaceStorage) {
                         activeNote = name
                         content = storage.readNote(name)
                         newTitle = ""
+                        onNotify("Notes", "Created $name")
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = NovaColors.Accent, contentColor = NovaColors.BgDeep),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
             ) { Text("New") }
             IconButton(onClick = { storage.shareText(activeNote, content) }) {
-                Icon(Icons.Rounded.Share, contentDescription = "Share note", tint = NovaColors.Accent)
+                Icon(Icons.Rounded.Share, contentDescription = "Share note", tint = palette.accent)
+            }
+            if (notes.size > 1) {
+                IconButton(onClick = {
+                    if (storage.deleteNote(activeNote)) {
+                        notes = storage.listNotes()
+                        activeNote = notes.firstOrNull() ?: "Quick-Note.md"
+                        content = storage.readNote(activeNote)
+                    }
+                }) { Icon(Icons.Rounded.Delete, contentDescription = "Delete note", tint = palette.danger) }
             }
         }
 
@@ -221,8 +363,8 @@ fun NotesAppContent(storage: WorkspaceStorage) {
                 val selected = name == activeNote
                 Row(
                     modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) NovaColors.AccentSoft else NovaColors.SurfaceCard)
-                        .border(1.dp, if (selected) NovaColors.Accent else Color.Transparent, RoundedCornerShape(8.dp))
+                        .background(if (selected) palette.accentSoft else palette.surfaceCard)
+                        .border(1.dp, if (selected) palette.accent else Color.Transparent, RoundedCornerShape(8.dp))
                         .clickable {
                             activeNote = name
                             content = storage.readNote(name)
@@ -230,7 +372,7 @@ fun NotesAppContent(storage: WorkspaceStorage) {
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(name, color = if (selected) NovaColors.Accent else NovaColors.TextPrimary, fontSize = 12.sp)
+                    Text(name, color = if (selected) palette.accent else palette.textPrimary, fontSize = 12.sp)
                 }
             }
         }
@@ -249,9 +391,13 @@ fun NotesAppContent(storage: WorkspaceStorage) {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun BrowserAppContent() {
+fun BrowserAppContent(
+    savedUrl: String,
+    onUrlChanged: (String) -> Unit,
+) {
     val context = LocalContext.current
-    var urlInput by remember { mutableStateOf("https://duckduckgo.com") }
+    val palette = LocalNovaPalette.current
+    var urlInput by remember(savedUrl) { mutableStateOf(savedUrl) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     fun loadUrl(raw: String) {
@@ -262,14 +408,15 @@ fun BrowserAppContent() {
             else -> "https://duckduckgo.com/?q=${Uri.encode(trimmed)}"
         }
         urlInput = target
+        onUrlChanged(target)
         webViewRef?.loadUrl(target)
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            IconButton(onClick = { webViewRef?.goBack() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = NovaColors.TextPrimary) }
-            IconButton(onClick = { webViewRef?.goForward() }) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", tint = NovaColors.TextPrimary) }
-            IconButton(onClick = { webViewRef?.reload() }) { Icon(Icons.Rounded.Refresh, "Reload", tint = NovaColors.TextPrimary) }
+            IconButton(onClick = { webViewRef?.goBack() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = palette.textPrimary) }
+            IconButton(onClick = { webViewRef?.goForward() }) { Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Forward", tint = palette.textPrimary) }
+            IconButton(onClick = { webViewRef?.reload() }) { Icon(Icons.Rounded.Refresh, "Reload", tint = palette.textPrimary) }
             OutlinedTextField(
                 value = urlInput,
                 onValueChange = { urlInput = it },
@@ -278,13 +425,23 @@ fun BrowserAppContent() {
             )
             Button(
                 onClick = { loadUrl(urlInput) },
-                colors = ButtonDefaults.buttonColors(containerColor = NovaColors.Accent, contentColor = NovaColors.BgDeep),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
             ) { Text("Go") }
             IconButton(onClick = {
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(urlInput)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-            }) { Icon(Icons.Rounded.OpenInNew, "Open external", tint = NovaColors.Accent) }
+            }) { Icon(Icons.Rounded.OpenInNew, "Open external", tint = palette.accent) }
+        }
+
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                "Search" to "https://duckduckgo.com",
+                "Wikipedia" to "https://en.wikipedia.org",
+                "GitHub" to "https://github.com/michaeltoni0412-arch/NOVA-OS-",
+            ).forEach { (label, url) ->
+                OutlinedButton(onClick = { loadUrl(url) }) { Text(label, fontSize = 11.sp) }
+            }
         }
 
         AndroidView(
@@ -295,7 +452,10 @@ fun BrowserAppContent() {
                     settings.domStorageEnabled = true
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (!url.isNullOrBlank()) urlInput = url
+                            if (!url.isNullOrBlank()) {
+                                urlInput = url
+                                onUrlChanged(url)
+                            }
                         }
                     }
                     loadUrl(urlInput)
@@ -307,16 +467,25 @@ fun BrowserAppContent() {
 }
 
 @Composable
-fun CalculatorAppContent() {
-    var display by remember { mutableStateOf("0") }
+fun CalculatorAppContent(
+    savedDisplay: String,
+    onDisplayChanged: (String) -> Unit,
+) {
+    val palette = LocalNovaPalette.current
+    var display by remember(savedDisplay) { mutableStateOf(savedDisplay) }
     var stored by remember { mutableStateOf<Double?>(null) }
     var pendingOp by remember { mutableStateOf<String?>(null) }
     var resetNext by remember { mutableStateOf(false) }
 
+    fun updateDisplay(next: String) {
+        display = next
+        onDisplayChanged(next)
+    }
+
     fun press(key: String) {
         when (key) {
-            "C" -> { display = "0"; stored = null; pendingOp = null; resetNext = false }
-            "⌫" -> display = if (display.length > 1) display.dropLast(1) else "0"
+            "C" -> { updateDisplay("0"); stored = null; pendingOp = null; resetNext = false }
+            "⌫" -> updateDisplay(if (display.length > 1) display.dropLast(1) else "0")
             "+", "-", "*", "/" -> {
                 stored = display.toDoubleOrNull()
                 pendingOp = key
@@ -327,16 +496,16 @@ fun CalculatorAppContent() {
                 val op = pendingOp
                 val right = display.toDoubleOrNull()
                 if (left != null && op != null && right != null) {
-                    display = NovaCalculator.compute(left, op, right)
+                    updateDisplay(NovaCalculator.compute(left, op, right))
                     stored = null; pendingOp = null; resetNext = true
                 }
             }
             else -> {
                 if (resetNext || display == "0") {
-                    display = if (key == ".") "0." else key
+                    updateDisplay(if (key == ".") "0." else key)
                     resetNext = false
                 } else if (!(key == "." && display.contains("."))) {
-                    display += key
+                    updateDisplay(display + key)
                 }
             }
         }
@@ -353,10 +522,10 @@ fun CalculatorAppContent() {
     Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                .background(NovaColors.BgDeep).padding(16.dp),
+                .background(palette.bgDeep).padding(16.dp),
             contentAlignment = Alignment.CenterEnd,
         ) {
-            Text(display, color = NovaColors.TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(display, color = palette.textPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
         rows.forEach { row ->
             Row(modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -367,8 +536,8 @@ fun CalculatorAppContent() {
                         modifier = Modifier.weight(if (key == "0") 2f else 1f).fillMaxSize(),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isOp) NovaColors.Accent else NovaColors.SurfaceCard,
-                            contentColor = if (isOp) NovaColors.BgDeep else NovaColors.TextPrimary,
+                            containerColor = if (isOp) palette.accent else palette.surfaceCard,
+                            contentColor = if (isOp) palette.onAccent else palette.textPrimary,
                         ),
                     ) { Text(key, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) }
                 }
@@ -379,50 +548,53 @@ fun CalculatorAppContent() {
 
 @Composable
 fun MonitorAppContent(snapshot: DeviceSnapshot, probe: VirtualizationProbe, onRefresh: () -> Unit) {
+    val palette = LocalNovaPalette.current
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Live Device & AVF Probe", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = NovaColors.Accent, modifier = Modifier.weight(1f))
+            Text("Live Device, Security & AVF Probe", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = palette.accent, modifier = Modifier.weight(1f))
             OutlinedButton(onClick = onRefresh) { Text("Refresh") }
         }
         StatBlock("Hardware", "${snapshot.manufacturer} ${snapshot.model} (${snapshot.device} / ${snapshot.hardware})")
-        StatBlock("Android OS", "Android ${snapshot.androidVersion} (API ${snapshot.sdkInt}) · ${snapshot.cpuCores} cores · ABIs: ${snapshot.abis.joinToString()}")
+        StatBlock("Android OS & Security", "Android ${snapshot.androidVersion} (API ${snapshot.sdkInt}) · Patch: ${snapshot.securityPatch} · ${snapshot.cpuCores} cores · ABIs: ${snapshot.abis.joinToString()}")
         StatBlock("Memory (Live)", "${snapshot.availRamMb} MB available / ${snapshot.totalRamMb} MB total${if (snapshot.lowMemory) " (Low memory)" else ""}")
         StatBlock("Storage (Live)", String.format(Locale.US, "%.2f GB free / %.2f GB total", snapshot.availStorageGb, snapshot.totalStorageGb))
         StatBlock("Power & Network", "Battery ${if (snapshot.batteryPct >= 0) "${snapshot.batteryPct}%" else "Unknown"} (${if (snapshot.isCharging) "Charging" else "On battery"}) · ${snapshot.networkLabel}")
 
         Column(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                .background(NovaColors.BgDeep).border(1.dp, NovaColors.Warning.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                .background(palette.bgDeep).border(1.dp, palette.warning.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text("Android Virtualization Framework (AVF) Probe", color = NovaColors.Warning, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            Text("Android 13+ baseline: ${probe.android13OrNewer}", color = NovaColors.TextPrimary, fontSize = 12.sp)
-            Text("AVF system feature declared: ${probe.avfSystemFeatureDeclared}", color = NovaColors.TextPrimary, fontSize = 12.sp)
-            Text("/dev/kvm present: ${probe.kvmDeviceExists} · app-readable: ${probe.kvmReadableByApp}", color = NovaColors.TextPrimary, fontSize = 12.sp)
-            Text("Isolated Guest Android VM active: ${probe.guestVmAvailable}", color = NovaColors.TextPrimary, fontSize = 12.sp)
+            Text("Android Virtualization Framework (AVF) Probe", color = palette.warning, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text("Android 13+ baseline: ${probe.android13OrNewer}", color = palette.textPrimary, fontSize = 12.sp)
+            Text("AVF system feature declared: ${probe.avfSystemFeatureDeclared}", color = palette.textPrimary, fontSize = 12.sp)
+            Text("/dev/kvm present: ${probe.kvmDeviceExists} · app-readable: ${probe.kvmReadableByApp}", color = palette.textPrimary, fontSize = 12.sp)
+            Text("Isolated Guest Android VM active: ${probe.guestVmAvailable}", color = palette.textPrimary, fontSize = 12.sp)
             Spacer(Modifier.height(4.dp))
-            Text(probe.summary, color = NovaColors.TextMuted, fontSize = 12.sp)
+            Text(probe.summary, color = palette.textMuted, fontSize = 12.sp)
         }
     }
 }
 
 @Composable
 private fun StatBlock(label: String, value: String) {
+    val palette = LocalNovaPalette.current
     Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(NovaColors.SurfaceCard).padding(10.dp)
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.surfaceCard).padding(10.dp)
     ) {
-        Text(label, color = NovaColors.TextMuted, fontSize = 11.sp)
-        Text(value, color = NovaColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = palette.textMuted, fontSize = 11.sp)
+        Text(value, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 
 @Composable
 fun InstalledAppsContent(apps: List<InstalledAppInfo>, onRefresh: () -> Unit) {
     val context = LocalContext.current
+    val palette = LocalNovaPalette.current
     var query by remember { mutableStateOf("") }
     val filtered = remember(apps, query) {
         if (query.isBlank()) apps else apps.filter {
@@ -439,23 +611,23 @@ fun InstalledAppsContent(apps: List<InstalledAppInfo>, onRefresh: () -> Unit) {
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onRefresh) { Icon(Icons.Rounded.Refresh, "Refresh apps", tint = NovaColors.Accent) }
+            IconButton(onClick = onRefresh) { Icon(Icons.Rounded.Refresh, "Refresh apps", tint = palette.accent) }
         }
-        Text("Launches real apps installed on this Android tablet via standard Android intents (not a separate VM).", color = NovaColors.TextMuted, fontSize = 11.sp)
+        Text("Launches real apps installed on this Android tablet via standard Android intents (not a separate VM).", color = palette.textMuted, fontSize = 11.sp)
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(filtered, key = { it.packageName }) { app ->
                 Row(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(NovaColors.SurfaceCard)
+                        .background(palette.surfaceCard)
                         .clickable { SystemDiagnostics.launchInstalledApp(context, app.packageName) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(app.label, color = NovaColors.TextPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                        Text(app.packageName, color = NovaColors.TextMuted, fontSize = 11.sp)
+                        Text(app.label, color = palette.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                        Text(app.packageName, color = palette.textMuted, fontSize = 11.sp)
                     }
-                    Icon(Icons.Rounded.OpenInNew, contentDescription = "Launch", tint = NovaColors.Accent, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.OpenInNew, contentDescription = "Launch", tint = palette.accent, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -463,18 +635,24 @@ fun InstalledAppsContent(apps: List<InstalledAppInfo>, onRefresh: () -> Unit) {
 }
 
 @Composable
-fun TerminalAppContent(storage: WorkspaceStorage, snapshot: DeviceSnapshot, probe: VirtualizationProbe) {
+fun TerminalAppContent(
+    storage: WorkspaceStorage,
+    snapshot: DeviceSnapshot,
+    probe: VirtualizationProbe,
+    lines: List<String>,
+    onLinesChanged: (List<String>) -> Unit,
+) {
+    val palette = LocalNovaPalette.current
     var command by remember { mutableStateOf("") }
-    var lines by remember { mutableStateOf(listOf("NOVA Workspace Console (non-root). Type 'help' to list commands.")) }
 
     fun submit(cmd: String) {
         val trimmed = cmd.trim()
         if (trimmed.isEmpty()) return
         if (trimmed.equals("clear", ignoreCase = true)) {
-            lines = listOf("Console cleared.")
+            onLinesChanged(listOf("Console cleared."))
         } else {
             val output = storage.runConsoleCommand(trimmed, snapshot, probe)
-            lines = (lines + "> $trimmed" + output.split("\n")).takeLast(120)
+            onLinesChanged((lines + "> $trimmed" + output.split("\n")).takeLast(120))
         }
         command = ""
     }
@@ -487,13 +665,13 @@ fun TerminalAppContent(storage: WorkspaceStorage, snapshot: DeviceSnapshot, prob
         }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp))
-                .background(NovaColors.BgDeep).padding(10.dp),
+                .background(palette.bgDeep).padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             items(lines) { line ->
                 Text(
                     text = line,
-                    color = if (line.startsWith("> ")) NovaColors.Accent else NovaColors.TextPrimary,
+                    color = if (line.startsWith("> ")) palette.accent else palette.textPrimary,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                 )
@@ -509,37 +687,8 @@ fun TerminalAppContent(storage: WorkspaceStorage, snapshot: DeviceSnapshot, prob
             )
             Button(
                 onClick = { submit(command) },
-                colors = ButtonDefaults.buttonColors(containerColor = NovaColors.Accent, contentColor = NovaColors.BgDeep),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
             ) { Text("Run") }
         }
-    }
-}
-
-@Composable
-fun SettingsAppContent(backdropIndex: Int, onSelectBackdrop: (Int) -> Unit) {
-    val themes = listOf("Aurora Emerald", "Arctic Teal", "Obsidian Moss")
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Desktop Backdrop", color = NovaColors.Accent, fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            themes.forEachIndexed { idx, name ->
-                val active = idx == backdropIndex
-                Button(
-                    onClick = { onSelectBackdrop(idx) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (active) NovaColors.Accent else NovaColors.SurfaceCard,
-                        contentColor = if (active) NovaColors.BgDeep else NovaColors.TextPrimary,
-                    ),
-                ) { Text(name, fontSize = 12.sp) }
-            }
-        }
-        StatBlock("NOVA OS Build", "Native Android APK v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})")
-        StatBlock(
-            "Safety & Scope",
-            "Runs as an ordinary unrooted Android app. Original Android installation is never modified. " +
-                "Files and notes persist in app-private Android storage. Genuine hardware VM guest execution requires firmware-exposed AVF or an external remote host."
-        )
     }
 }

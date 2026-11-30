@@ -3,6 +3,7 @@ package com.novaos.desktop
 import com.novaos.desktop.model.NovaAppId
 import com.novaos.desktop.model.NovaCalculator
 import com.novaos.desktop.model.NovaWindowManager
+import com.novaos.desktop.model.SnapMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -51,5 +52,53 @@ class NovaCoreTest {
         val status = NovaWindowManager.apkFileInstallStatus("sample-game.apk")
         assertTrue(status.contains("not installed", ignoreCase = true))
         assertFalse(status.equals("Installed", ignoreCase = true))
+    }
+
+    @Test
+    fun resizeClampsToMinimumAndMaximumBounds() {
+        var windows = NovaWindowManager.openOrFocus(emptyList(), NovaAppId.FILES, workspace = 0)
+        val id = windows.first().id
+        windows = NovaWindowManager.resize(windows, id, dwDp = -5000f, dhDp = -5000f)
+        assertEquals(300f, windows.first().widthDp, 0.01f)
+        assertEquals(260f, windows.first().heightDp, 0.01f)
+        windows = NovaWindowManager.resize(windows, id, dwDp = 5000f, dhDp = 5000f, maxWidthDp = 1000f, maxHeightDp = 700f)
+        assertEquals(1000f, windows.first().widthDp, 0.01f)
+        assertEquals(700f, windows.first().heightDp, 0.01f)
+    }
+
+    @Test
+    fun snapLeftAndRightSplitCanvasCleanly() {
+        var windows = NovaWindowManager.openOrFocus(emptyList(), NovaAppId.NOTES, workspace = 0)
+        val id = windows.first().id
+        windows = NovaWindowManager.snap(windows, id, SnapMode.LEFT, canvasWidthDp = 1000f, canvasHeightDp = 600f)
+        assertEquals(8f, windows.first().xDp, 0.01f)
+        assertEquals(488f, windows.first().widthDp, 0.01f)
+        windows = NovaWindowManager.snap(windows, id, SnapMode.RIGHT, canvasWidthDp = 1000f, canvasHeightDp = 600f)
+        assertEquals(504f, windows.first().xDp, 0.01f)
+        assertEquals(488f, windows.first().widthDp, 0.01f)
+    }
+
+    @Test
+    fun sessionSerializationPreservesAppsWorkspacesAndMinimizedState() {
+        var windows = NovaWindowManager.openOrFocus(emptyList(), NovaAppId.FILES, workspace = 0)
+        windows = NovaWindowManager.openOrFocus(windows, NovaAppId.BROWSER, workspace = 1)
+        windows = NovaWindowManager.minimize(windows, windows.last().id)
+        val serialized = NovaWindowManager.serializeSession(windows)
+        val restored = NovaWindowManager.restoreSession(serialized)
+        assertEquals(2, restored.size)
+        assertEquals(NovaAppId.FILES, restored[0].appId)
+        assertEquals(0, restored[0].workspace)
+        assertFalse(restored[0].minimized)
+        assertEquals(NovaAppId.BROWSER, restored[1].appId)
+        assertEquals(1, restored[1].workspace)
+        assertTrue(restored[1].minimized)
+    }
+
+    @Test
+    fun allowMultipleOpensIndependentWindowInstances() {
+        var windows = NovaWindowManager.openOrFocus(emptyList(), NovaAppId.NOTES, workspace = 0)
+        windows = NovaWindowManager.openOrFocus(windows, NovaAppId.NOTES, workspace = 0, allowMultiple = true)
+        assertEquals(2, windows.size)
+        assertTrue(windows[0].id != windows[1].id)
     }
 }

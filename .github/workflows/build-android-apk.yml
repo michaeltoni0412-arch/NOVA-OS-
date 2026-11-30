@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: nova-android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -14,10 +18,20 @@ jobs:
   build-apk:
     name: Test, Build & Verify Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Security check (scan for hardcoded secrets)
+        run: |
+          set -euo pipefail
+          if grep -rnE '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' android/ .github/; then
+            echo "::error::Potential hardcoded secret detected in Android or workflow sources."
+            exit 1
+          fi
+          echo "Secret hygiene check passed."
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -34,6 +48,10 @@ jobs:
         working-directory: android
         run: gradle testDebugUnitTest --stacktrace
 
+      - name: Run Android Lint static analysis
+        working-directory: android
+        run: gradle lintDebug --stacktrace
+
       - name: Build Debug APK
         working-directory: android
         run: gradle assembleDebug --stacktrace
@@ -42,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK_PATH"
+          test -s "$APK_PATH"
           cp "$APK_PATH" NOVA-OS-debug.apk
           ls -lh NOVA-OS-debug.apk
           sha256sum NOVA-OS-debug.apk > NOVA-OS-debug.apk.sha256
@@ -50,7 +68,34 @@ jobs:
           BUILD_TOOLS="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)"
           echo "Using build-tools: $BUILD_TOOLS"
           "$BUILD_TOOLS/apksigner" verify --verbose NOVA-OS-debug.apk
-          "$BUILD_TOOLS/aapt2" dump badging NOVA-OS-debug.apk | head -n 25
+          BADGING="$("$BUILD_TOOLS/aapt2" dump badging NOVA-OS-debug.apk)"
+          echo "$BADGING" | head -n 25
+          echo "$BADGING" | grep -q "package: name='com.novaos.desktop'"
+
+          APK_SIZE="$(du -h NOVA-OS-debug.apk | cut -f1)"
+          APK_SHA="$(cut -d' ' -f1 NOVA-OS-debug.apk.sha256)"
+          PKG_LINE="$(echo "$BADGING" | grep '^package:' | head -n 1)"
+          {
+            echo "## NOVA OS Android APK Build Summary"
+            echo ""
+            echo "- **Commit:** \`${GITHUB_SHA::7}\`"
+            echo "- **Package:** \`${PKG_LINE}\`"
+            echo "- **APK Size:** ${APK_SIZE}"
+            echo "- **SHA-256:** \`${APK_SHA}\`"
+            echo "- **Checks passed:** Secret hygiene, JUnit unit tests, Android Lint, \`apksigner verify\`, \`aapt2 dump badging\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-android-reports
+          path: |
+            android/app/build/reports/tests/testDebugUnitTest/
+            android/app/build/reports/lint-results-debug.html
+            android/app/build/reports/lint-results-debug.xml
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload verified APK artifact
         uses: actions/upload-artifact@v4
@@ -60,6 +105,7 @@ jobs:
             NOVA-OS-debug.apk
             NOVA-OS-debug.apk.sha256
           if-no-files-found: error
+          retention-days: 30
 
       - name: Publish direct-download APK to GitHub Release
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -69,7 +115,9 @@ jobs:
           set -euo pipefail
           TAG="latest-apk"
           SHA_SHORT="${GITHUB_SHA::7}"
-          NOTES="Verified debug APK built automatically by GitHub Actions from commit ${SHA_SHORT}.
+          NOTES="Verified NOVA OS v0.2.0-beta debug APK built automatically by GitHub Actions from commit ${SHA_SHORT}.
+
+          Passed checks: Secret scan, 9 JUnit unit tests, Android Lint, apksigner verify, aapt2 badging.
 
           Install on Samsung Galaxy Tab A9+ (Android 8.0+ / API 26+):
           1. Download NOVA-OS-debug.apk directly on your tablet.
@@ -81,10 +129,10 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" NOVA-OS-debug.apk NOVA-OS-debug.apk.sha256 --clobber
-            gh release edit "$TAG" --title "NOVA OS Android APK (Latest)" --notes "$NOTES" --prerelease
+            gh release edit "$TAG" --title "NOVA OS Android APK v0.2.0-beta (Latest)" --notes "$NOTES" --prerelease
           else
             gh release create "$TAG" NOVA-OS-debug.apk NOVA-OS-debug.apk.sha256 \
-              --title "NOVA OS Android APK (Latest)" \
+              --title "NOVA OS Android APK v0.2.0-beta (Latest)" \
               --notes "$NOTES" \
               --prerelease
           fi

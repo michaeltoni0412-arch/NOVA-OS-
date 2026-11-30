@@ -7,10 +7,12 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.Settings
 import java.io.File
 import java.util.Locale
 
@@ -21,6 +23,7 @@ data class DeviceSnapshot(
     val hardware: String,
     val androidVersion: String,
     val sdkInt: Int,
+    val securityPatch: String,
     val abis: List<String>,
     val cpuCores: Int,
     val totalRamMb: Long,
@@ -31,6 +34,16 @@ data class DeviceSnapshot(
     val batteryPct: Int,
     val isCharging: Boolean,
     val networkLabel: String,
+)
+
+data class ApkArchiveInspection(
+    val fileName: String,
+    val fileSizeBytes: Long,
+    val validApk: Boolean,
+    val packageName: String?,
+    val versionName: String?,
+    val requestedPermissions: List<String>,
+    val honestStatus: String,
 )
 
 data class VirtualizationProbe(
@@ -75,6 +88,7 @@ object SystemDiagnostics {
             hardware = Build.HARDWARE ?: "Unknown",
             androidVersion = Build.VERSION.RELEASE ?: "Unknown",
             sdkInt = Build.VERSION.SDK_INT,
+            securityPatch = Build.VERSION.SECURITY_PATCH ?: "Unknown",
             abis = Build.SUPPORTED_ABIS?.toList() ?: emptyList(),
             cpuCores = Runtime.getRuntime().availableProcessors(),
             totalRamMb = memInfo.totalMem / (1024L * 1024L),
@@ -141,6 +155,67 @@ object SystemDiagnostics {
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
             context.startActivity(launchIntent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun inspectApkArchive(context: Context, apkFile: File): ApkArchiveInspection {
+        if (!apkFile.isFile) {
+            return ApkArchiveInspection(
+                fileName = apkFile.name,
+                fileSizeBytes = 0L,
+                validApk = false,
+                packageName = null,
+                versionName = null,
+                requestedPermissions = emptyList(),
+                honestStatus = "File not found in NOVA storage.",
+            )
+        }
+        val pm = context.packageManager
+        val pkgInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_PERMISSIONS)
+            }
+        }.getOrNull()
+
+        if (pkgInfo == null) {
+            return ApkArchiveInspection(
+                fileName = apkFile.name,
+                fileSizeBytes = apkFile.length(),
+                validApk = false,
+                packageName = null,
+                versionName = null,
+                requestedPermissions = emptyList(),
+                honestStatus = "Not a valid Android APK archive (stored only, not installed).",
+            )
+        }
+        val perms = pkgInfo.requestedPermissions?.toList() ?: emptyList()
+        return ApkArchiveInspection(
+            fileName = apkFile.name,
+            fileSizeBytes = apkFile.length(),
+            validApk = true,
+            packageName = pkgInfo.packageName,
+            versionName = pkgInfo.versionName ?: "unknown",
+            requestedPermissions = perms,
+            honestStatus = "Verified APK archive metadata. Stored in NOVA workspace only — NOT installed in an isolated Android VM.",
+        )
+    }
+
+    fun openAndroidSystemSettings(context: Context, action: String = Settings.ACTION_SETTINGS): Boolean {
+        val intent = Intent(action).apply {
+            if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
             true
         }.getOrDefault(false)
     }

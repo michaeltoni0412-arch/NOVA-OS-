@@ -4,12 +4,30 @@ enum class NovaAppId(val title: String, val subtitle: String) {
     FILES("Files", "Persistent NOVA workspace storage"),
     NOTES("Notes", "Local saved notes"),
     BROWSER("Browser", "Embedded Android WebView"),
+    GALLERY("Gallery", "View and import device images"),
     CALCULATOR("Calculator", "Quick math utility"),
+    CLOCK("Clock & Calendar", "Live clock, timer, stopwatch & calendar"),
     MONITOR("System & AVF", "Real device telemetry & virtualization probe"),
     APPS("Android Apps", "Launch real apps installed on this tablet"),
     TERMINAL("Console", "Workspace and device diagnostics"),
     SETTINGS("Settings", "Desktop preferences & safety status"),
 }
+
+enum class SnapMode { LEFT, RIGHT, FULL, FLOAT }
+
+data class NovaNotification(
+    val id: String,
+    val title: String,
+    val body: String,
+    val timeLabel: String,
+)
+
+data class WorkspaceProfile(
+    val id: String,
+    val name: String,
+    val suspended: Boolean = false,
+    val storageFolder: String,
+)
 
 data class NovaWindow(
     val id: String,
@@ -88,6 +106,49 @@ object NovaWindowManager {
             }
         }
 
+    fun resize(
+        windows: List<NovaWindow>,
+        id: String,
+        dwDp: Float,
+        dhDp: Float,
+        minWidthDp: Float = 300f,
+        minHeightDp: Float = 260f,
+        maxWidthDp: Float = 1600f,
+        maxHeightDp: Float = 1200f,
+    ): List<NovaWindow> =
+        windows.map { w ->
+            if (w.id == id && !w.maximized) {
+                w.copy(
+                    widthDp = (w.widthDp + dwDp).coerceIn(minWidthDp, maxWidthDp),
+                    heightDp = (w.heightDp + dhDp).coerceIn(minHeightDp, maxHeightDp),
+                )
+            } else {
+                w
+            }
+        }
+
+    fun snap(
+        windows: List<NovaWindow>,
+        id: String,
+        mode: SnapMode,
+        canvasWidthDp: Float,
+        canvasHeightDp: Float,
+    ): List<NovaWindow> {
+        val nextZ = (windows.maxOfOrNull { it.zIndex } ?: 0) + 1
+        val pad = 8f
+        val usableW = (canvasWidthDp - pad * 2f).coerceAtLeast(300f)
+        val usableH = (canvasHeightDp - pad * 2f).coerceAtLeast(260f)
+        val halfW = ((usableW - pad) / 2f).coerceAtLeast(280f)
+        return windows.map { w ->
+            if (w.id != id) w else when (mode) {
+                SnapMode.LEFT -> w.copy(maximized = false, minimized = false, xDp = pad, yDp = pad, widthDp = halfW, heightDp = usableH, zIndex = nextZ)
+                SnapMode.RIGHT -> w.copy(maximized = false, minimized = false, xDp = pad + halfW + pad, yDp = pad, widthDp = halfW, heightDp = usableH, zIndex = nextZ)
+                SnapMode.FULL -> w.copy(maximized = true, minimized = false, zIndex = nextZ)
+                SnapMode.FLOAT -> w.copy(maximized = false, minimized = false, xDp = 48f, yDp = 36f, widthDp = 620f.coerceAtMost(usableW), heightDp = 440f.coerceAtMost(usableH), zIndex = nextZ)
+            }
+        }
+    }
+
     fun close(windows: List<NovaWindow>, id: String): List<NovaWindow> =
         windows.filterNot { it.id == id }
 
@@ -100,6 +161,27 @@ object NovaWindowManager {
         } else {
             "Workspace file"
         }
+
+    fun serializeSession(windows: List<NovaWindow>): String =
+        windows.joinToString(";") { "${it.appId.name}:${it.workspace}:${if (it.minimized) 1 else 0}" }
+
+    fun restoreSession(raw: String): List<NovaWindow> {
+        if (raw.isBlank()) return emptyList()
+        var list = emptyList<NovaWindow>()
+        raw.split(";").forEach { entry ->
+            val parts = entry.split(":")
+            if (parts.size >= 2) {
+                val app = runCatching { NovaAppId.valueOf(parts[0]) }.getOrNull() ?: return@forEach
+                val ws = parts[1].toIntOrNull()?.coerceIn(0, WORKSPACE_COUNT - 1) ?: 0
+                val wasMin = parts.getOrNull(2) == "1"
+                list = openOrFocus(list, app, ws, allowMultiple = true)
+                if (wasMin && list.isNotEmpty()) {
+                    list = minimize(list, list.last().id)
+                }
+            }
+        }
+        return list
+    }
 }
 
 object NovaCalculator {
