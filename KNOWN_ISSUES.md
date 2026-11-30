@@ -1,0 +1,11 @@
+# Known limitations
+- Supported environment is web-only. Native Kotlin/Gradle project and installable APK cannot be built here.
+- Guest Android, guest networking, APK install/launch and truly isolated Android instances are not implemented; a native backend and actual device validation are required.
+- AVF support on the specific Tab A9+ firmware is unverified. Rooting/reflashing is not an acceptable workaround.
+- Files and notes are session-only. No durable database, auth, cloud backup or AI connection.
+- Browser links use the host browser because arbitrary sites disallow embedding.
+- Host CPU, battery, memory, Bluetooth and Wi-Fi control are not accessible here. No values are invented.
+- Pointer resize is desktop-only. Mobile uses full-width windows and maximize/restore controls.
+- Session lock does not enforce identity, passwords or encryption.
+- Terminal implements explicit session commands only; it does not execute host processes.
+- No paid guest host or AI provider was provisioned.
