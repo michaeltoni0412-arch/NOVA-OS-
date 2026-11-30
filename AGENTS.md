@@ -34,3 +34,4 @@ use the editor.
 - Keep session applications in `src/components/nova` and use shared semantic tokens in `src/styles.css`; all desktop windows share the same visual and interaction system.
 - Hold imported File objects and notes only in session memory until a real persistence service is implemented; never present temporary memory as durable storage.
 - Never represent browser application windows as isolated Android guests; native runtime capabilities require independently verified integration.
+- Keep the native Kotlin/Compose Android app under `android/` and its CI pipeline in `.github/workflows/build-android-apk.yml`; this isolates Android Gradle builds from the TanStack Start web build.
