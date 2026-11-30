@@ -209,7 +209,7 @@ fun FilesAppContent(storage: WorkspaceStorage, onNotify: (String, String) -> Uni
             Column(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                     .background(palette.bgDeep).border(1.dp, palette.warning.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                    .padding(10.dp)
+                    .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

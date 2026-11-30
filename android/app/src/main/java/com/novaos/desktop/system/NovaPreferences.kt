@@ -133,7 +133,8 @@ class NovaPreferences(context: Context) {
             val out = mutableListOf<WorkspaceProfile>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                val id = o.optString("id").ifBlank { continue }
+                val id = o.optString("id")
+                if (id.isBlank()) continue
                 val name = o.optString("name").ifBlank { "Workspace $i" }
                 val folder = o.optString("storageFolder").ifBlank { id }
                 out += WorkspaceProfile(id, name, o.optBoolean("suspended", false), folder)
