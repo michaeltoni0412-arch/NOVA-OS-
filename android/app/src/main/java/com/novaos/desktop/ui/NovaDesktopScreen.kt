@@ -105,6 +105,7 @@ private fun iconForApp(appId: NovaAppId): ImageVector = when (appId) {
     NovaAppId.MONITOR -> Icons.Rounded.Memory
     NovaAppId.APPS -> Icons.Rounded.Apps
     NovaAppId.TERMINAL -> Icons.Rounded.Terminal
+    NovaAppId.LINUX -> Icons.Rounded.Terminal
     NovaAppId.SETTINGS -> Icons.Rounded.Settings
 }
 
@@ -430,6 +431,7 @@ fun NovaDesktopScreen(
                                                 lines = terminalLogs[win.id] ?: listOf("NOVA Workspace Console (non-root). Type 'help' to list commands."),
                                                 onLinesChanged = { next -> terminalLogs = terminalLogs + (win.id to next) },
                                             )
+                                            NovaAppId.LINUX -> LinuxAppContent()
                                             NovaAppId.SETTINGS -> SettingsAppContent(
                                                 settings = settings,
                                                 preferences = preferences,

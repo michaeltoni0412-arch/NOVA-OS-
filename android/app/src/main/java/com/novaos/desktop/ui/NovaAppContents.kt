@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.novaos.desktop.model.NovaCalculator
+import com.novaos.desktop.model.NovaLinuxSetup
 import com.novaos.desktop.system.ApkArchiveInspection
 import com.novaos.desktop.system.DeviceSnapshot
 import com.novaos.desktop.system.InstalledAppInfo
@@ -439,10 +440,13 @@ fun BrowserAppContent(
                 "Search" to "https://duckduckgo.com",
                 "Wikipedia" to "https://en.wikipedia.org",
                 "GitHub" to "https://github.com/michaeltoni0412-arch/NOVA-OS-",
+                "Roblox Studio (Windows/Mac)" to NovaLinuxSetup.STUDIO_DOWNLOAD,
             ).forEach { (label, url) ->
                 OutlinedButton(onClick = { loadUrl(url) }) { Text(label, fontSize = 11.sp) }
             }
         }
+
+        Text("Roblox Studio has no official Linux or Android version.", color = palette.textMuted, fontSize = 11.sp)
 
         AndroidView(
             modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp)),

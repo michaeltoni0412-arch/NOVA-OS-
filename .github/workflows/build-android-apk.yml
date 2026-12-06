@@ -115,9 +115,11 @@ jobs:
           set -euo pipefail
           TAG="latest-apk"
           SHA_SHORT="${GITHUB_SHA::7}"
-          NOTES="Verified NOVA OS v0.2.0-beta debug APK built automatically by GitHub Actions from commit ${SHA_SHORT}.
+          NOTES="Verified NOVA OS v0.2.1-beta debug APK built automatically by GitHub Actions from commit ${SHA_SHORT}.
 
-          Passed checks: Secret scan, 9 JUnit unit tests, Android Lint, apksigner verify, aapt2 badging.
+          Passed checks: Secret scan, Android JUnit unit tests, Android Lint, apksigner verify, aapt2 badging.
+
+          Includes Linux Setup with official Termux download, user-reviewed Debian commands and external Termux launch. Linux runs in Termux, not inside NOVA. Roblox Studio download access is for Windows/Mac only; Studio does not officially support Linux or Android.
 
           Install on Samsung Galaxy Tab A9+ (Android 8.0+ / API 26+):
           1. Download NOVA-OS-debug.apk directly on your tablet.
@@ -129,10 +131,10 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" NOVA-OS-debug.apk NOVA-OS-debug.apk.sha256 --clobber
-            gh release edit "$TAG" --title "NOVA OS Android APK v0.2.0-beta (Latest)" --notes "$NOTES" --prerelease
+            gh release edit "$TAG" --title "NOVA OS Android APK v0.2.1-beta (Latest)" --notes "$NOTES" --prerelease
           else
             gh release create "$TAG" NOVA-OS-debug.apk NOVA-OS-debug.apk.sha256 \
-              --title "NOVA OS Android APK v0.2.0-beta (Latest)" \
+              --title "NOVA OS Android APK v0.2.1-beta (Latest)" \
               --notes "$NOTES" \
               --prerelease
           fi

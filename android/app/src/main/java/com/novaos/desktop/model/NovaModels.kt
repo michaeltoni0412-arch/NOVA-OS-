@@ -10,6 +10,7 @@ enum class NovaAppId(val title: String, val subtitle: String) {
     MONITOR("System & AVF", "Real device telemetry & virtualization probe"),
     APPS("Android Apps", "Launch real apps installed on this tablet"),
     TERMINAL("Console", "Workspace and device diagnostics"),
+    LINUX("Linux Setup", "Rootless Linux via external Termux companion"),
     SETTINGS("Settings", "Desktop preferences & safety status"),
 }
 
