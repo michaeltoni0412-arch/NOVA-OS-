@@ -400,6 +400,7 @@ fun BrowserAppContent(
     val palette = LocalNovaPalette.current
     var urlInput by remember(savedUrl) { mutableStateOf(savedUrl) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var downloadStatus by remember { mutableStateOf("") }
 
     fun loadUrl(raw: String) {
         val trimmed = raw.trim()
@@ -447,6 +448,7 @@ fun BrowserAppContent(
         }
 
         Text("Roblox Studio has no official Linux or Android version.", color = palette.textMuted, fontSize = 11.sp)
+        if (downloadStatus.isNotEmpty()) Text(downloadStatus, color = palette.textMuted, fontSize = 11.sp)
 
         AndroidView(
             modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp)),
@@ -454,6 +456,19 @@ fun BrowserAppContent(
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    setDownloadListener { downloadUrl, _, _, _, _ ->
+                        if (downloadUrl?.startsWith("https://") == true) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                            }.onSuccess {
+                                downloadStatus = "Download handed to your device browser. No file was installed by NOVA."
+                            }.onFailure {
+                                downloadStatus = "No device browser could open this download."
+                            }
+                        } else {
+                            downloadStatus = "Only HTTPS downloads can be opened in the device browser."
+                        }
+                    }
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             if (!url.isNullOrBlank()) {
